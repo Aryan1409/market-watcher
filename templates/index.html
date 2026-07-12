@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>market-watcher</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --up: #34d399;
+      --down: #f87171;
+      --accent: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 2rem 1rem;
+    }
+    .wrap { max-width: 760px; margin: 0 auto; }
+    header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+      margin-bottom: 1.5rem;
+    }
+    h1 { font-size: 1.4rem; margin: 0; }
+    .sub { color: var(--muted); font-size: 0.85rem; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1rem;
+    }
+    .card .label {
+      color: var(--muted);
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .card .value { font-size: 1.5rem; font-weight: 600; margin-top: 0.25rem; }
+    button {
+      background: var(--accent);
+      color: #04263a;
+      border: none;
+      border-radius: 8px;
+      padding: 0.6rem 1.1rem;
+      font-size: 0.9rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.6; cursor: default; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td {
+      text-align: left;
+      padding: 0.55rem 0.6rem;
+      border-bottom: 1px solid var(--border);
+    }
+    th { color: var(--muted); font-weight: 500; }
+    .up { color: var(--up); }
+    .down { color: var(--down); }
+    .empty { color: var(--muted); padding: 1rem 0; }
+    h2 { font-size: 1rem; margin: 0 0 0.75rem; }
+    #note { color: var(--muted); font-size: 0.8rem; min-height: 1.1rem; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>market-watcher</h1>
+        <div class="sub" id="config">&nbsp;</div>
+      </div>
+      <button id="check">Check Now</button>
+    </header>
+
+    <div class="grid">
+      <div class="card">
+        <div class="label">Symbol</div>
+        <div class="value" id="symbol">—</div>
+      </div>
+      <div class="card">
+        <div class="label">Latest Price</div>
+        <div class="value" id="price">—</div>
+      </div>
+      <div class="card">
+        <div class="label">Last Checked</div>
+        <div class="value" id="checked" style="font-size: 1rem;">—</div>
+      </div>
+    </div>
+
+    <div id="note">&nbsp;</div>
+
+    <section class="card" style="margin-top: 1rem;">
+      <h2>Recent Alerts</h2>
+      <div id="alerts"><div class="empty">Loading…</div></div>
+    </section>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    function fmtTime(iso) {
+      if (!iso) return "—";
+      const d = new Date(iso);
+      return isNaN(d) ? iso : d.toLocaleString();
+    }
+
+    function num(v) {
+      return (v === null || v === undefined) ? "—" : Number(v).toFixed(2);
+    }
+
+    function render(data) {
+      $("symbol").textContent = data.symbol ?? "—";
+      $("price").textContent = data.latest_price != null ? num(data.latest_price) : "—";
+      $("checked").textContent = fmtTime(data.last_checked_at);
+      $("config").textContent =
+        `threshold ${data.threshold_pct}% · polling every ${data.poll_interval_minutes} min`;
+
+      const alerts = data.recent_alerts || [];
+      if (!alerts.length) {
+        $("alerts").innerHTML = '<div class="empty">No alerts yet.</div>';
+        return;
+      }
+      const rows = alerts.map((a) => {
+        const cls = a.change_pct >= 0 ? "up" : "down";
+        const sign = a.change_pct >= 0 ? "+" : "";
+        return `<tr>
+          <td>${fmtTime(a.created_at)}</td>
+          <td class="${cls}">${sign}${Number(a.change_pct).toFixed(2)}%</td>
+          <td>${num(a.previous_price)} → ${num(a.current_price)}</td>
+        </tr>`;
+      }).join("");
+      $("alerts").innerHTML = `
+        <table>
+          <thead><tr><th>Time</th><th>Change</th><th>Move</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    }
+
+    async function refresh() {
+      const res = await fetch("/status");
+      if (!res.ok) throw new Error("status " + res.status);
+      render(await res.json());
+    }
+
+    async function checkNow() {
+      const btn = $("check");
+      btn.disabled = true;
+      $("note").textContent = "Checking…";
+      try {
+        const res = await fetch("/run", { method: "POST" });
+        const result = await res.json();
+        await refresh();
+        $("note").textContent = result.ok
+          ? `Checked: ${result.symbol} at ${num(result.price)} (${result.change_pct >= 0 ? "+" : ""}${result.change_pct}%)${result.alerted ? " — alert triggered" : ""}`
+          : `Check failed: ${result.error || "unknown error"}`;
+      } catch (err) {
+        $("note").textContent = "Request failed: " + err.message;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    $("check").addEventListener("click", checkNow);
+    refresh().catch((err) => {
+      $("alerts").innerHTML = '<div class="empty">Failed to load: ' + err.message + "</div>";
+    });
+  </script>
+</body>
+</html>
